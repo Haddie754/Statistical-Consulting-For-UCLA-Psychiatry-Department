@@ -1,0 +1,548 @@
+```{r}
+
+# ChatterBaby 2026 - Data Cleaning
+# Project 1: Fertility Treatment (Teams 1 and 2)
+
+library(tidyverse)
+
+
+# Step 1: Load Data
+# Reads the raw CSV file and treats both blank cells and the string "NA" as missing values in R.
+
+
+raw <- read.csv("//Users//aungmyat//Desktop//Stats 141XP//Final Project//ChatterBaby_2026_DID-1.csv",
+                na.strings = c("NA", ""),
+                stringsAsFactors = FALSE)
+
+# Result: N = 4586 rows loaded
+
+
+# Step 2: Remove Rows With No Outcome Data
+# Keeps only rows where at least one outcome variable (babygestation or nicuplacement) exists.
+# Rows with neither outcome are uninformative and cannot be used in any model.
+
+df <- raw %>%
+  filter(!is.na(babygestation) | !is.na(nicuplacement))
+# Result: N = 3966 rows remain (620 removed)
+
+
+# Step 3: Recode Age Variables
+# The survey stores ages as numeric codes. Code 1 means "55 or older" for both parents
+# and is recoded to 55 so the variable is fully numeric.
+# Per Dr. Anderson, no upper cutoff is applied.
+# mom_age > 50 may reflect surrogacy or adoption with egg donation.
+# No upper cutoff for dad_age as it may be tied to ART use.
+
+df <- df %>%
+  mutate(
+    mom_age = as.numeric(momsdeliveryage),
+    mom_age = ifelse(mom_age == 1, 55, mom_age),
+    dad_age = as.numeric(dadsdeliveryage),
+    dad_age = ifelse(dad_age == 1, 55, dad_age)
+  )
+
+# Result: mom_age range 12 to 55, dad_age range 12 to 55
+# momsdeliveryage code 1 affected 1 row, dadsdeliveryage code 1 affected 19 rows
+
+
+# Step 4: Geriatric Pregnancy Indicator
+# Per Dr. Anderson, both options below are acceptable and can be presented together.
+# Option A used in model formula: mom_age + I(mom_age^2) as a quadratic term
+# Option B created here: mom_age_geriatric as a binary variable (1 = age >= 35, 0 = age < 35)
+
+df <- df %>%
+  mutate(mom_age_geriatric = as.integer(mom_age >= 35))
+
+# Result: mom_age_geriatric created, 1 = geriatric pregnancy (age >= 35)
+
+
+# Step 5: Outcome Variables
+# babygestation is converted to numeric. Actual range in this dataset is 25 to 42 weeks.
+# nicuplacement is renamed to nicu as a binary integer (1 = placed in NICU, 0 = not placed).
+
+df <- df %>%
+  mutate(
+    babygestation = as.numeric(babygestation),
+    nicu          = as.integer(nicuplacement)
+  )
+
+# Result: babygestation numeric 25 to 42, nicu binary 0/1
+
+
+# Step 6: Binary Predictors           
+# tobacco_binary: 1 = used tobacco during pregnancy, 0 = did not (1 NA kept as NA)
+# married_binary: 1 = Married, 0 = Separated/Widowed/Divorced/Never Married
+#                 Code 6 (Not Sure/Unknown) is kept as NA because marital status is unknown
+# sex: 0 = Female, 1 = Male (from data dictionary)
+# twinsormore: 1 = Single, 2 = Twin, 3 = Triplet, 4 = Quads or more
+# maternalpregnancyproblems___17: checkbox item, 1 = selected, 0 = not selected
+
+df <- df %>%
+  mutate(
+    tobacco_binary                 = as.integer(drugsalcoholtobacco___1),
+    married_binary                 = case_when(
+                                       marriage == 1     ~ 1L,
+                                       marriage %in% 2:5 ~ 0L,
+                                       TRUE              ~ NA_integer_),
+    sex                            = as.integer(sex),
+    twinsormore                    = as.integer(twinsormore),
+    maternalpregnancyproblems___17 = as.integer(maternalpregnancyproblems___17)
+  )
+
+# Result: all binary variables created
+# married_binary: code 6 (68 rows) kept as NA since marital status is truly unknown
+
+
+# Step 7: Education Variables
+# Survey codes 1 to 5 represent education levels from Less than High School to Graduate School.
+# Code 6 (Not Sure/Unknown) is converted to NA per Dr. Anderson's instruction.
+# Both variables are created as ordered factors so models correctly capture the ordering.
+
+edu_levels <- c("Less than HS", "HS Graduate",
+                "Some College", "College Grad", "Graduate School")
+
+df <- df %>%
+  mutate(
+    momsedu_clean  = ifelse(as.integer(momsedu) == 6, NA_integer_, as.integer(momsedu)),
+    dadsedu_clean  = ifelse(as.integer(dadsedu) == 6, NA_integer_, as.integer(dadsedu)),
+    momsedu_factor = factor(momsedu_clean, levels = 1:5,
+                            labels = edu_levels, ordered = TRUE),
+    dadsedu_factor = factor(dadsedu_clean, levels = 1:5,
+                            labels = edu_levels, ordered = TRUE)
+  )
+
+# Result: momsedu code 6 affected 83 rows converted to NA
+#         dadsedu code 6 affected 98 rows converted to NA
+#         momsedu_factor and dadsedu_factor created as ordered factors
+# Step 8: Race Variables
+# race___0 through race___7 are checkbox columns where 0 = not selected and 1 = selected.
+# NA is replaced with 0 per Dr. Anderson ("your approach for coding race NA to 0 is appropriate").
+# An unchecked box means the category does not apply to that person.
+# race___7 (Other, n = 199) is included per Dr. Anderson's instruction to try it out.
+# Note: each race column had only 1 NA (same single row), replaced with 0.
+
+race_cols <- paste0("race___", 0:7)
+
+df <- df %>%
+  mutate(across(all_of(race_cols),
+                ~ as.integer(replace_na(as.integer(.), 0L))))
+
+# Result: race___0 through race___7 all integer 0/1 with no remaining NAs
+
+
+# Step 9: ART Variables
+# art: 1 = conceived with ART, 0 = no ART
+# artmethod___1 = IVF, artmethod___7 = IUI, artmethod___6 = ICSI
+# artmethod___2 = Egg donation, artmethod___3 = Sperm donation
+# artmethod___4 = Embryo adoption, artmethod___5 = Other
+# NA values (660 rows) are intentionally kept per Dr. Anderson:
+# "Get rid of NA in ART only if you are using it as a covariate."
+# When including ART in a model, drop NAs at the model stage:
+# df_clean %>% drop_na(art) %>% glm(...)
+
+df <- df %>%
+  mutate(across(c("art",
+                  paste0("artmethod___", c(1, 7, 6, 2, 3, 4, 5))),
+                as.integer))
+
+# Result: ART variables converted to integer, 660 NAs kept intentionally
+
+
+# Step 10: Country Flag
+# country == 1 corresponds to United States of America in the survey dropdown.
+# A usa flag is created for easy subsetting.
+# Per Dr. Anderson, NICU models must be run on the USA sample only
+# because NICU is primarily a US term and concept.
+
+df <- df %>%
+  mutate(
+    country = as.integer(country),
+    usa     = as.integer(country == 1)
+  )
+
+# Result: usa flag created (1 = USA, 0 = other country)
+
+
+# Step 11: Remove Out-of-Range Gestation Values
+# The survey minimum is 22 weeks (limit of clinical viability).
+# Actual range in this dataset is 25 to 42 weeks so no rows are removed by this filter.
+# The filter is kept as a safeguard in case of dirty data.
+
+df <- df %>%
+  filter(is.na(babygestation) | (babygestation >= 22 & babygestation <= 43))
+
+# Result: no rows removed (actual data range 25 to 42 is within bounds)
+
+
+# Step 12: Drop NAs on Core Model Variables
+# Only variables that are required for the base models are included in core_vars.
+# A row is removed only if a variable essential to running the regression is missing.
+# ART is excluded from core_vars and handled at the model stage (see Step 9).
+# This ensures we do not lose observations for analyses that do not use ART.
+
+core_vars <- c(
+  "sex", "maternalpregnancyproblems___17", "tobacco_binary",
+  "mom_age", "dad_age",
+  "momsedu_factor", "dadsedu_factor",
+  "race___0", "race___1", "race___2", "race___3",
+  "race___4", "race___5", "race___6",
+  "married_binary", "twinsormore",
+  "babygestation", "nicu"
+)
+
+df_clean <- df %>% drop_na(all_of(core_vars))
+
+# Result: N = 3458 rows remain (GLM gestation model dataset)
+
+
+# Step 13: USA-Only Subset
+# Filters df_clean to USA respondents only (country == 1).
+# Used exclusively for the NICU logistic regression per Dr. Anderson.
+
+df_usa <- df_clean %>% filter(usa == 1)
+
+# Result: N = 1899 rows (Logistic NICU model dataset) 
+
+
+# Step 14: Save Cleaned Dataset
+# Only df_clean is saved as a CSV.
+# df_usa is a subset of df_clean and can be created at the model stage using:
+# df_usa <- df_clean %>% filter(usa == 1)
+
+write.csv(df_clean, "ChatterBaby_Cleaned.csv", row.names = FALSE)
+
+
+# Sample Size Summary
+
+cat("=== SAMPLE SIZE SUMMARY ===\n")
+cat(sprintf("Original raw data:               N = %d\n", nrow(raw)))
+cat(sprintf("After removing empty rows:       N = %d\n", nrow(df)))
+cat(sprintf("After dropping core NAs (FULL):  N = %d   GLM gestation model\n", nrow(df_clean)))
+cat(sprintf("USA-only subset:                 N = %d   Logistics NICU model\n", nrow(df_usa)))
+
+
+
+
+```
+
+```{r}
+# ===============================
+# ChatterBaby Project 1 - EDA (FIXED %s + improved race grouping)
+# Uses: df_clean from ChatterBaby_Cleaned.csv (your cleaned file)
+# Fixes:
+#  - Correct within-bar percentages for stacked "fill" charts (precomputed)
+#  - Education collapsed to 4 levels
+#  - Race grouped into general categories + Multiracial + Other
+#  - Extra: "Other" breakdown table to explain what it contains
+# ===============================
+
+library(tidyverse)
+library(scales)
+
+# -------------------------------
+# 1) Load cleaned data
+# -------------------------------
+df_clean <- read.csv("ChatterBaby_Cleaned.csv", stringsAsFactors = FALSE)
+
+# -------------------------------
+# 2) Recode / derived variables
+# -------------------------------
+df_clean <- df_clean %>%
+  mutate(
+    # Education collapse to 4 levels (HS + Less combined)
+    mom_edu4 = case_when(
+      momsedu_factor %in% c("Less than HS", "HS Graduate") ~ "HS or less",
+      momsedu_factor == "Some College" ~ "Some college",
+      momsedu_factor == "College Grad" ~ "College grad",
+      momsedu_factor == "Graduate School" ~ "Graduate school",
+      TRUE ~ NA_character_
+    ),
+    mom_edu4 = factor(mom_edu4,
+                      levels = c("HS or less", "Some college", "College grad", "Graduate school")),
+    
+    # Ensure key vars are numeric where needed
+    art  = as.integer(art),
+    nicu = as.integer(nicu),
+    
+    # Prematurity indicator
+    premature = as.integer(babygestation < 37),
+    
+    # Multiple birth indicator
+    multiple_birth = as.integer(twinsormore >= 2),
+    
+    # Maternal age category (geriatric pregnancy)
+    mom_age_geriatric = as.integer(mom_age >= 35)
+  )
+
+# -------------------------------
+# 3) Race grouping (general + multiracial)
+# NOTE: race columns are checkboxes. People can select multiple.
+# We'll create: White, Black, Asian, Hispanic, Multiracial, Other
+# -------------------------------
+race_cols <- paste0("race___", 0:7)
+
+df_clean <- df_clean %>%
+  mutate(
+    # count how many race checkboxes selected
+    n_race_selected = rowSums(across(all_of(race_cols), ~ as.integer(. == 1)), na.rm = TRUE),
+    
+    race6 = case_when(
+      n_race_selected > 1 ~ "Multiracial",
+      race___6 == 1 ~ "White",
+      race___2 == 1 ~ "Black",
+      race___1 == 1 ~ "Asian",
+      race___3 == 1 ~ "Hispanic",
+      TRUE ~ "Other"
+    ),
+    race6 = factor(race6, levels = c("White", "Black", "Asian", "Hispanic", "Multiracial", "Other"))
+  )
+
+# USA subset (per your project requirement for NICU analysis)
+df_usa <- df_clean %>% filter(usa == 1)
+
+# -------------------------------
+# 4) Colors + theme
+# -------------------------------
+color_binary <- c("0" = "#4CAF50", "1" = "#E53935")      # 0=green, 1=red
+color_art    <- c("0" = "#1976D2", "1" = "#FB8C00")      # No ART=blue, ART=orange
+color_prem   <- c("0" = "#4CAF50", "1" = "#FB8C00")      # Term=green, Premature=orange
+
+theme_report <- function(){
+  theme_minimal(base_size = 12) +
+    theme(
+      plot.title = element_text(face = "bold"),
+      plot.subtitle = element_text(size = 11),
+      legend.title = element_text(face = "bold"),
+      axis.title = element_text(face = "bold"),
+      axis.text.x = element_text(angle = 20, hjust = 1)
+    )
+}
+
+# -------------------------------
+# 5) Helper for correct stacked % bar charts
+# (precompute within-x percentages)
+# -------------------------------
+stack_pct_plot <- function(data, xvar, fillvar, title, subtitle, xlab, fill_lab,
+                           fill_colors, fill_labels){
+
+  dfp <- data %>%
+    filter(!is.na(.data[[xvar]]), !is.na(.data[[fillvar]])) %>%
+    count(.data[[xvar]], .data[[fillvar]]) %>%
+    group_by(.data[[xvar]]) %>%
+    mutate(pct = n / sum(n)) %>%
+    ungroup()
+
+  ggplot(dfp, aes(x = .data[[xvar]], y = pct, fill = factor(.data[[fillvar]]))) +
+    geom_col(width = 0.75) +
+    geom_text(
+      aes(label = percent(pct, accuracy = 0.1)),
+      position = position_stack(vjust = 0.5),
+      color = "white",
+      size = 3.5
+    ) +
+    scale_y_continuous(labels = percent_format()) +
+    scale_fill_manual(values = fill_colors, labels = fill_labels) +
+    labs(title = title, subtitle = subtitle, x = xlab, y = "Proportion", fill = fill_lab) +
+    theme_report()
+}
+
+# ===============================
+# EDA PLOTS (10 total)
+# ===============================
+
+# (1) Gestation distribution
+p1 <- ggplot(df_clean, aes(x = babygestation)) +
+  geom_histogram(binwidth = 1, fill = "#4C78A8", color = "white") +
+  geom_vline(xintercept = 37, linetype = "dashed", linewidth = 1) +
+  labs(
+    title = "Distribution of Gestation Length",
+    subtitle = "Dashed line indicates premature birth (<37 weeks)",
+    x = "Gestation weeks",
+    y = "Count"
+  ) +
+  theme_report()
+print(p1)
+
+# (2) Gestation by ART (boxplot)
+p2 <- ggplot(df_clean %>% filter(!is.na(art)),
+             aes(x = factor(art), y = babygestation, fill = factor(art))) +
+  geom_boxplot(alpha = 0.85) +
+  scale_fill_manual(values = color_art, labels = c("No ART", "ART")) +
+  labs(
+    title = "Gestation Length by ART Use",
+    subtitle = "Descriptive comparison; regression controls for confounders",
+    x = "ART Usage (0=No, 1=Yes)",
+    y = "Gestation Weeks",
+    fill = "ART"
+  ) +
+  theme_report()
+print(p2)
+
+# (3) Gestation by multiple birth (boxplot)
+p3 <- ggplot(df_clean,
+             aes(x = factor(multiple_birth), y = babygestation, fill = factor(multiple_birth))) +
+  geom_boxplot(alpha = 0.85) +
+  scale_fill_manual(values = color_binary, labels = c("Singleton", "Twins or More")) +
+  labs(
+    title = "Gestation Length by Multiple Birth",
+    subtitle = "Multiple gestation is a major driver of shorter pregnancy length",
+    x = "Multiple Birth (0=Singleton, 1=Twins+)",
+    y = "Gestation Weeks",
+    fill = "Birth Type"
+  ) +
+  theme_report()
+print(p3)
+
+# (4) NICU risk vs gestation (USA only; binned for stability)
+nicu_gest <- df_usa %>%
+  mutate(gest_bin = floor(babygestation)) %>%
+  group_by(gest_bin) %>%
+  summarise(n = n(),
+            nicu_rate = mean(nicu == 1, na.rm = TRUE),
+            .groups = "drop") %>%
+  filter(n >= 20)
+
+p4 <- ggplot(nicu_gest, aes(x = gest_bin, y = nicu_rate)) +
+  geom_point(color = "#FB8C00", size = 2) +
+  geom_smooth(method = "loess", se = TRUE, color = "#FB8C00") +
+  scale_y_continuous(labels = percent_format()) +
+  labs(
+    title = "NICU Risk vs Gestation Length (USA)",
+    subtitle = "Binned by week (only bins with n ≥ 20 shown) for stability",
+    x = "Gestation Weeks (binned)",
+    y = "NICU Rate"
+  ) +
+  theme_report()
+print(p4)
+
+# (5) NICU rate by ART (USA) — includes counts + %
+nicu_art <- df_usa %>%
+  mutate(art3 = case_when(
+    is.na(art) ~ "NA",
+    art == 0 ~ "No ART",
+    art == 1 ~ "ART",
+    TRUE ~ "NA"
+  )) %>%
+  group_by(art3) %>%
+  summarise(n = n(),
+            nicu_rate = mean(nicu == 1, na.rm = TRUE),
+            .groups = "drop")
+
+p5 <- ggplot(nicu_art, aes(x = art3, y = nicu_rate, fill = art3)) +
+  geom_col(width = 0.7) +
+  geom_text(aes(label = paste0(percent(nicu_rate, 0.1), "\n n=", n)),
+            vjust = -0.4, size = 4) +
+  scale_fill_manual(values = c("No ART" = color_art["0"], "ART" = color_art["1"], "NA" = "grey60")) +
+  scale_y_continuous(labels = percent_format(), limits = c(0, max(nicu_art$nicu_rate) + 0.08)) +
+  labs(
+    title = "NICU Rate by ART Use (USA)",
+    subtitle = "Descriptive; ART missingness shown separately (do not interpret causally)",
+    x = "ART Usage",
+    y = "NICU Rate",
+    fill = "ART"
+  ) +
+  theme_report()
+print(p5)
+
+# (6) NICU proportion by maternal education (USA) — FIXED % labels
+p6 <- stack_pct_plot(
+  data = df_usa,
+  xvar = "mom_edu4",
+  fillvar = "nicu",
+  title = "NICU Proportion by Maternal Education (USA)",
+  subtitle = "Education collapsed to 4 levels (HS + less combined)",
+  xlab = "Maternal Education",
+  fill_lab = "NICU",
+  fill_colors = color_binary,
+  fill_labels = c("No NICU", "NICU")
+)
+print(p6)
+# (7) NICU proportion by race (USA) — FIXED + includes Multiracial
+p7 <- stack_pct_plot(
+  data = df_usa,
+  xvar = "race6",
+  fillvar = "nicu",
+  title = "NICU Proportion by Race Group (USA)",
+  subtitle = "Race grouped into broad categories; Multiracial identified; smaller categories combined as Other",
+  xlab = "Race Group",
+  fill_lab = "NICU",
+  fill_colors = color_binary,
+  fill_labels = c("No NICU", "NICU")
+)
+print(p7)
+
+# (8) Prematurity by ART — FIXED % labels
+p8 <- stack_pct_plot(
+  data = df_clean %>% filter(!is.na(art)),
+  xvar = "art",
+  fillvar = "premature",
+  title = "Prematurity by ART Use",
+  subtitle = "Premature defined as <37 weeks",
+  xlab = "ART (0=No, 1=Yes)",
+  fill_lab = "Birth Type",
+  fill_colors = color_prem,
+  fill_labels = c("Term (>=37w)", "Premature (<37w)")
+)
+print(p8)
+
+# (9) ART usage by maternal age category — FIXED % labels
+p9 <- stack_pct_plot(
+  data = df_clean %>% filter(!is.na(art)),
+  xvar = "mom_age_geriatric",
+  fillvar = "art",
+  title = "ART Usage by Maternal Age Category",
+  subtitle = "Geriatric pregnancy defined as maternal age ≥ 35",
+  xlab = "Geriatric Pregnancy (0=No, 1=Yes)",
+  fill_lab = "ART",
+  fill_colors = color_art,
+  fill_labels = c("No ART", "ART")
+)
+print(p9)
+
+# (10) Gestation by maternal pregnancy complications (boxplot)
+p10 <- ggplot(df_clean,
+              aes(x = factor(maternalpregnancyproblems___17),
+                  y = babygestation,
+                  fill = factor(maternalpregnancyproblems___17))) +
+  geom_boxplot(alpha = 0.85) +
+  scale_fill_manual(values = color_binary, labels = c("No Complications", "Complications")) +
+  labs(
+    title = "Gestation Length by Maternal Pregnancy Complications",
+    subtitle = "Complications variable: maternalpregnancyproblems___17",
+    x = "Maternal Complications (0=No, 1=Yes)",
+    y = "Gestation Weeks",
+    fill = "Complications"
+  ) +
+  theme_report()
+print(p10)
+
+# ===============================
+# 6) "Other" race breakdown (USA) — print table for report
+# Helps explain why Other ~6% and what it contains
+# ===============================
+
+other_breakdown <- df_usa %>%
+  filter(race6 == "Other") %>%
+  summarise(
+    n_total_other = n(),
+    AI_AN = sum(race___0 == 1, na.rm = TRUE),
+    NH_PI = sum(race___4 == 1, na.rm = TRUE),
+    MENA  = sum(race___5 == 1, na.rm = TRUE),
+    Other_checkbox = sum(race___7 == 1, na.rm = TRUE),
+    None_selected = sum(n_race_selected == 0, na.rm = TRUE)
+  )
+
+cat("\n===== OTHER RACE BREAKDOWN (USA) =====\n")
+print(other_breakdown)
+
+#show as percentages within "Other"
+other_breakdown_pct <- other_breakdown %>%
+  pivot_longer(-n_total_other, names_to = "component", values_to = "count") %>%
+  mutate(pct_within_other = count / n_total_other) %>%
+  arrange(desc(count))
+
+cat("\n===== OTHER RACE BREAKDOWN % (within Other) =====\n")
+print(other_breakdown_pct)
+
+```
+
